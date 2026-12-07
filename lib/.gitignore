@@ -1,0 +1,2 @@
+# 驱动不入库（约 1.3MB 二进制）：用 scripts/fetch-driver.sh 或 scripts/install.sh 就地获取
+*.jar

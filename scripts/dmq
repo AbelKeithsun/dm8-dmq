@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# dmq —— 达梦 DM8 命令行客户端（JDBC 版），macOS 原生，不需要 disql / Docker
+#
+# 本脚本可以放在任意位置或被符号链接到 PATH（如 ~/.local/bin/dmq）：
+# 它会先解析自身真实路径，再到同目录找 Dmq.java，并自动定位达梦 JDBC 驱动。
+#
+# 驱动探测顺序：
+#   1) $DMQ_JAR
+#   2) <skill>/lib/DmJdbcDriver18.jar、<skill>/scripts/DmJdbcDriver18.jar
+#   3) ~/.local/share/dmq/DmJdbcDriver18.jar
+#   4) ~/.m2/repository/com/dameng/DmJdbcDriver18/<最高版本>/DmJdbcDriver18-*.jar
+# 编译产物落在 ${DMQ_CACHE:-~/.cache/dmq}，源码变更时自动重编译。
+set -euo pipefail
+
+# ---- 解析自身真实路径（跟着符号链接走） ----
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  target="$(readlink "$src")"
+  case "$target" in
+    /*) src="$target" ;;
+    *)  src="$(cd "$(dirname "$src")" && pwd)/$target" ;;
+  esac
+done
+DIR="$(cd "$(dirname "$src")" && pwd)"
+
+SRC="$DIR/Dmq.java"
+[ -f "$SRC" ] || { echo "dmq: 找不到源码 $SRC（dmq 启动器必须与 Dmq.java 放在同一目录）" >&2; exit 2; }
+
+# ---- JDBC 驱动 ----
+find_jar() {
+  if [ -n "${DMQ_JAR:-}" ]; then printf '%s' "$DMQ_JAR"; return 0; fi
+  local c
+  for c in "$DIR/../lib/DmJdbcDriver18.jar" "$DIR/DmJdbcDriver18.jar" \
+           "$HOME/.local/share/dmq/DmJdbcDriver18.jar"; do
+    [ -f "$c" ] && { printf '%s' "$c"; return 0; }
+  done
+  local m2="$HOME/.m2/repository/com/dameng/DmJdbcDriver18"
+  if [ -d "$m2" ]; then
+    local j
+    j="$(ls -1 "$m2"/*/DmJdbcDriver18-*.jar 2>/dev/null | grep -v -- '-sources' | sort -V | tail -1 || true)"
+    [ -n "$j" ] && { printf '%s' "$j"; return 0; }
+  fi
+  return 1
+}
+
+JAR="$(find_jar || true)"
+if [ -z "$JAR" ]; then
+  cat >&2 <<'EOF'
+dmq: 找不到达梦 JDBC 驱动 DmJdbcDriver18.jar。三选一：
+  1) 环境变量指定：export DMQ_JAR=/path/to/DmJdbcDriver18.jar
+  2) 放进本仓库：mkdir -p lib && cp DmJdbcDriver18.jar lib/（或直接跑 scripts/install.sh）
+  3) 从本地 maven 库取（若项目里已有达梦依赖）：
+     cp ~/.m2/repository/com/dameng/DmJdbcDriver18/*/DmJdbcDriver18-*.jar ~/.local/share/dmq/DmJdbcDriver18.jar
+EOF
+  exit 2
+fi
+
+command -v javac >/dev/null 2>&1 || { echo "dmq: 需要 JDK（javac），当前 PATH 里没有" >&2; exit 2; }
+
+# ---- 编译缓存 ----
+CACHE="${DMQ_CACHE:-$HOME/.cache/dmq}"
+mkdir -p "$CACHE"
+CLS="$CACHE/Dmq.class"
+if [ ! -f "$CLS" ] || [ "$SRC" -nt "$CLS" ] || [ "$JAR" -nt "$CLS" ]; then
+  javac -nowarn -cp "$JAR" -d "$CACHE" "$SRC" || { echo "dmq: 编译失败" >&2; exit 2; }
+fi
+
+exec java -Dfile.encoding=UTF-8 -cp "$CACHE:$JAR" Dmq "$@"
